@@ -1,7 +1,7 @@
 {
   "registry_dir": "/home/jingyi.xu/ALM/results/registry/kd95",
   "animal": "kd95",
-  "out_dir": "/home/jingyi.xu/code_rnn_1230_repro/results_current/kd95_step1_celltypeA_lam0.01",
+  "out_dir": "/home/jingyi.xu/code_rnn_1230_repro/results_current/_phase2_trialsmean",
   "max_epochs": 5000,
   "lr": 5e-4,
   "weight_decay": 0.0,
@@ -25,7 +25,7 @@
   "psth_bin_ms": 200.0,
   "sample_ignore_ms": 50.0,
   "resp_sec": 2.0,
-  "lambda_celltype": 0.01,
+  "lambda_celltype": 0.005,
   "celltype_label_keys": [
     "cell_subclass"
   ],
@@ -39,5 +39,12 @@
   "save_best_every": 100,
   "save_latest_every": 0,
   "eval_every": 100,
-  "best_metric": "eval_psth"
+  "best_metric": "eval_psth",
+
+  "use_trials": true,
+  "strict_trials_align": true,
+  "trials_root": "/allen/aind/scratch/jingyi/2p",
+  "trials_path_mode": "auto_from_stage1",
+  "trial_keys": null,
+  "debug_trials_align": true
 }

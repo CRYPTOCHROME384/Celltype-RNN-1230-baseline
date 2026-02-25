@@ -68,6 +68,14 @@ def main():
 
     os.makedirs(cfg["out_dir"], exist_ok=True)
 
+    # Phase2 trials options (defaults preserve baseline behavior when use_trials=false).
+    cfg.setdefault("use_trials", False)
+    cfg.setdefault("strict_trials_align", True)
+    cfg.setdefault("trials_root", None)
+    cfg.setdefault("trials_path_mode", "auto_from_stage1")
+    cfg.setdefault("trial_keys", None)
+    cfg.setdefault("debug_trials_align", False)
+
     # Save the exact config used to launch this run (before training starts).
     launch_cfg_path = os.path.join(cfg["out_dir"], "parameters.launch.json")
     with open(launch_cfg_path, "w") as f:
@@ -104,6 +112,12 @@ def main():
         celltype_min_count=int(cfg.get("celltype_min_count", 2)),
         save_best_every=int(cfg.get("save_best_every", 100)),
         save_latest_every=int(cfg.get("save_latest_every", 0)),
+        use_trials=bool(cfg.get("use_trials", False)),
+        strict_trials_align=bool(cfg.get("strict_trials_align", True)),
+        trials_root=cfg.get("trials_root", None),
+        trials_path_mode=str(cfg.get("trials_path_mode", "auto_from_stage1")),
+        trial_keys=cfg.get("trial_keys", None),
+        debug_trials_align=bool(cfg.get("debug_trials_align", False)),
         run_config=cfg,
     )
 

@@ -22,7 +22,7 @@ from losses import LossAverageTrials          # reuse existing loss
 import plotting                               # reuse existing plotting helpers
 
 from model_current import ALMCurrentRNN       # current_rnn/model_current.py
-from data_alm_current import load_alm_psth_npz,build_dale_mask_from_types  # current_rnn/data_alm_current.py
+from data_alm_current import load_alm_psth_npz,build_dale_mask_from_types,load_trials_sub_from_stage1  # current_rnn/data_alm_current.py
 from utils_celltype import load_is_excitatory_from_npz  # current_rnn/utils_celltype.py
 
 def _load_default_parameters(params_path: Optional[str] = None) -> Dict[str, Any]:
@@ -804,6 +804,13 @@ def _preload_units_from_registry(
     include_reward: bool = True,
     reward_mode: str = "correctport",
     resp_sec: float = 2.0,
+    # ---- trials (Phase 2 minimal) ----
+    use_trials: bool = False,
+    strict_trials_align: bool = True,
+    trials_root: Optional[str] = None,
+    trials_path_mode: str = "auto_from_stage1",
+    trial_keys: Optional[List[str]] = None,
+    debug_trials_align: bool = False,
 ):
     """
     Returns:
@@ -921,6 +928,7 @@ def _preload_units_from_registry(
                 psth_sub=psth_sub,
                 meta=meta,
                 g_list=g_list,
+                pos_list=pos_list,
             )
         )
 
@@ -946,6 +954,7 @@ def _preload_units_from_registry(
         npz_path = item["npz_path"]
         meta = item["meta"]
         g_list = item["g_list"]
+        pos_list = item.get("pos_list", [])
 
         psth_sub = item["psth_sub"][:, :T_shared, :]  # [C,T,K] clip
 
@@ -958,6 +967,50 @@ def _preload_units_from_registry(
                 f"cond_names length mismatch for {unit_key}: "
                 f"len(cond_names)={len(cond_names)} but C={int(psth_sub.shape[0])}"
             )
+
+        trials_npz_path = None
+        trials_sub = None
+        trials_mean_sub = None
+        trials_mean_psth = None
+        if bool(use_trials):
+            tr = load_trials_sub_from_stage1(
+                stage1_npz_path=str(npz_path),
+                stage1_meta=meta,
+                unit_key=str(unit_key),
+                pos_list=[int(x) for x in (pos_list or [])],
+                T_shared=int(T_shared),
+                cond_names=[str(x) for x in cond_names],
+                strict_trials_align=bool(strict_trials_align),
+                trials_root=trials_root,
+                trials_path_mode=str(trials_path_mode),
+                debug_trials_align=bool(debug_trials_align),
+            )
+            trials_npz_path = str(tr.get("trials_npz_path", ""))
+            trials_sub = tr.get("trials_sub", None)
+            mean_np = tr.get("trials_mean_sub", None)
+            if not isinstance(mean_np, dict):
+                raise TypeError(f"[TRALIGN] expected trials_mean_sub dict from loader, got {type(mean_np)}")
+            trials_mean_sub = {
+                str(c): tch.as_tensor(mean_np[str(c)], dtype=tch.float32, device=device) for c in cond_names
+            }
+            trials_mean_psth = tch.stack([trials_mean_sub[str(c)] for c in cond_names], dim=0)  # [C,T,K]
+
+            # Apply the same smoothing as stage1 PSTH (if enabled) to keep targets comparable.
+            if psth_bin_ms is not None and float(psth_bin_ms) > 0:
+                if smoother is None:
+                    raise NameError("No smoothing function found. Define _time_bin_smooth_psth or _time_bin_smooth_ctn.")
+                fps = float(meta["fps"])
+                trials_mean_psth = smoother(trials_mean_psth, fps=fps, bin_ms=float(psth_bin_ms))
+
+            if bool(debug_trials_align):
+                with tch.no_grad():
+                    d = trials_mean_psth - psth_sub
+                    mse = float(d.pow(2).mean().detach().cpu().item())
+                    maxabs = float(d.abs().max().detach().cpu().item())
+                print(
+                    f"[TRDBG] unit={str(unit_key)} mean_vs_psth mse={mse:.6g} maxabs={maxabs:.6g}",
+                    flush=True,
+                )
 
         # build input tensor u: [C,T,D]
         u = _build_input_tensor(
@@ -998,6 +1051,16 @@ def _preload_units_from_registry(
                 idx_net=idx_net,
                 time_mask=time_mask,
                 meta=meta,
+                **(
+                    {}
+                    if not bool(use_trials)
+                    else dict(
+                        trials_npz_path=trials_npz_path,
+                        trials_sub=trials_sub,
+                        trials_mean_sub=trials_mean_sub,
+                        trials_mean_psth=trials_mean_psth,
+                    )
+                ),
             )
         )
 
@@ -1196,6 +1259,7 @@ def _global_eval_units(
     loss_fn,
     lambda_celltype: float = 0.0,
     noise_std_eval: float = 0.0,
+    use_trials: bool = False,
 ):
     """No-grad global evaluation over all preloaded units.
 
@@ -1215,7 +1279,12 @@ def _global_eval_units(
     with tch.no_grad():
         for b in units:
             u = tch.nan_to_num(b["u"], nan=0.0, posinf=0.0, neginf=0.0)
-            psth_sub = tch.nan_to_num(b["psth_sub"], nan=0.0, posinf=0.0, neginf=0.0)
+            psth_target = b["psth_sub"]
+            if bool(use_trials):
+                if "trials_mean_psth" not in b:
+                    raise KeyError("[TRALIGN] unit missing trials_mean_psth in eval (use_trials=True)")
+                psth_target = b["trials_mean_psth"]
+            psth_target = tch.nan_to_num(psth_target, nan=0.0, posinf=0.0, neginf=0.0)
             idx_net = b["idx_net"]
             time_mask = b["time_mask"]
             ct_info = b.get("celltype_info", None)
@@ -1224,7 +1293,7 @@ def _global_eval_units(
             rates = out["rate"]
             pred_sub = rates.index_select(dim=2, index=idx_net)
 
-            psth_use = psth_sub[:, time_mask, :]
+            psth_use = psth_target[:, time_mask, :]
             pred_use = pred_sub[:, time_mask, :]
 
             lp = loss_fn(psth_use, pred_use)
@@ -1300,6 +1369,13 @@ def train_current_alm_global(
     eval_every: int = 100,
     best_metric: str = "eval_psth",
     run_config: Optional[Dict[str, Any]] = None,
+    # ---- trials (Phase 2 minimal) ----
+    use_trials: bool = False,
+    strict_trials_align: bool = True,
+    trials_root: Optional[str] = None,
+    trials_path_mode: str = "auto_from_stage1",
+    trial_keys: Optional[List[str]] = None,
+    debug_trials_align: bool = False,
 ):
     import os, time, json
     import numpy as np
@@ -1364,6 +1440,12 @@ def train_current_alm_global(
         psth_bin_ms=psth_bin_ms,
         sample_ignore_ms=sample_ignore_ms,
         resp_sec=resp_sec,
+        use_trials=bool(use_trials),
+        strict_trials_align=bool(strict_trials_align),
+        trials_root=trials_root,
+        trials_path_mode=str(trials_path_mode),
+        trial_keys=trial_keys,
+        debug_trials_align=bool(debug_trials_align),
     )
     if len(units) == 0:
         raise RuntimeError("No units loaded from registry. Check registry csv and filters.")
@@ -1551,6 +1633,12 @@ def train_current_alm_global(
         "save_latest_every": int(save_latest_every),
         "eval_every": int(eval_every),
         "best_metric": str(best_metric),
+        "use_trials": bool(use_trials),
+        "strict_trials_align": bool(strict_trials_align),
+        "trials_root": None if trials_root is None else str(trials_root),
+        "trials_path_mode": str(trials_path_mode),
+        "trial_keys": None if trial_keys is None else [str(x) for x in trial_keys],
+        "debug_trials_align": bool(debug_trials_align),
     }
     if isinstance(run_config, dict):
         # merge user config (source of truth) but keep resolved runtime keys explicit
@@ -1595,13 +1683,24 @@ def train_current_alm_global(
 
         u = tch.nan_to_num(u, nan=0.0, posinf=0.0, neginf=0.0)
         psth_sub = tch.nan_to_num(psth_sub, nan=0.0, posinf=0.0, neginf=0.0)
+        psth_target = psth_sub
+        if bool(use_trials):
+            if "trials_mean_psth" not in batch:
+                raise KeyError("[TRALIGN] unit missing trials_mean_psth in training (use_trials=True)")
+            psth_target = batch["trials_mean_psth"]
+            psth_target = tch.nan_to_num(psth_target, nan=0.0, posinf=0.0, neginf=0.0)
+            if bool(debug_trials_align) and ep == 0:
+                print(
+                    f"[TRDBG] psth_target_source=trials_mean unit={batch.get('unit_key','NA')}",
+                    flush=True,
+                )
 
         opt.zero_grad(set_to_none=True)
         out = net(u, h0=None, noise_std=float(noise_std), return_rate=True)
         rates = out["rate"]
         pred_sub = rates.index_select(dim=2, index=idx_net)
 
-        psth_use = psth_sub[:, time_mask, :]
+        psth_use = psth_target[:, time_mask, :]
         pred_use = pred_sub[:, time_mask, :]
 
         loss_psth = loss_fn(psth_use, pred_use)
@@ -1675,6 +1774,7 @@ def train_current_alm_global(
                 loss_fn=loss_fn,
                 lambda_celltype=float(lambda_celltype),
                 noise_std_eval=0.0,
+                use_trials=bool(use_trials),
             )
             eval_total = float(ev["total"])
             eval_psth = float(ev["psth"])
