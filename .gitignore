@@ -1,0 +1,19 @@
+# Python cache
+__pycache__/
+*.pyc
+
+# Logs
+*.log
+nohup.out
+train.log
+current_rnn/train.log
+
+# Training outputs
+results_current/
+*.pt
+*.png
+*.csv
+
+# OS/editor
+.DS_Store
+.vscode/
